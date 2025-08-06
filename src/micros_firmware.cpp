@@ -35,12 +35,12 @@
 // --- Endstop Pin Definitions ---
 // Assuming "Switch" type endstops with pullup resistors installed on the board.
 // This means the switch connects the pin to GND when triggered, so it reads LOW when hit.
-const int A_ENDSTOP_PIN = 22; //optical 1
-const int B_ENDSTOP_PIN = 23; //optical 2
-const int C_ENDSTOP_PIN = 24; 
-const int D_ENDSTOP_PIN = 25;
-const int E_ENDSTOP_PIN = 26;
-const int F_ENDSTOP_PIN = 27;
+const int A_ENDSTOP_PIN = 22; //optical 1 X
+const int B_ENDSTOP_PIN = 23; //optical 2 X
+const int C_ENDSTOP_PIN = 24; //Y left ENST
+const int D_ENDSTOP_PIN = 25; //Y right ENST
+const int E_ENDSTOP_PIN = 26; //Z downside
+const int F_ENDSTOP_PIN = 27; //Z upside
 
 bool A_ENST_STATE = false;
 bool B_ENST_STATE = false;
@@ -60,8 +60,7 @@ bool F_ENST_STATE_MEM = false;
 #define ENDSTOP_HIT_STATE LOW
 
 
-//Testing variables
-bool TEST_ENST = false; //Is ENST test in progress?
+
 
 // --- Stepper Motor Objects ---
 // AccelStepper(mode, pin1, pin2, pin3, pin4)
@@ -74,20 +73,50 @@ AccelStepper stepperZ(AccelStepper::DRIVER, Z_STEP_PIN, Z_DIR_PIN);
 // --- Stepper Motor Parameters (Adjust as needed) ---
 const float DEFAULT_MAX_SPEED = 1000.0;     // steps/second
 const float DEFAULT_ACCELERATION = 500.0;   // steps/second^2
-const float HOMING_SPEED = 200.0;           // Speed for homing routine
-const int HOMING_BACKOFF_STEPS = 10;        // Steps to move off endstop after homing
-const int MAX_HOMING_TRAVEL = 50000;        // Max steps to search for endstop during homing
+const float HOMING_SPEED = 200;             // Speed for homing routine
+const float HOMING_SPEED_SEEK = 400;           
+const int HOMING_BACKOFF_STEPS = 500;        // Steps to move off endstop after homing
+const int MAX_HOMING_TRAVEL = 20000;        // Max steps to search for endstop during homing
 
 // --- Global Variables ---
 String serialCommand = ""; // String to hold incoming serial data
 bool motorsEnabled = false; // Track motor enable state
+//Testing variables
+bool TEST_ENST = false; //Is ENST test in progress?
+
+float position_x = 0.0;
+float position_y = 0.0;
+float position_z = 0.0;
+
+
+enum HomingState {
+  IDLE,
+  HOMING_FAST_SEEK,
+  HOMING_BACK_OFF,
+  HOMING_SLOW_LATCH,
+  HOMED
+};
 
 // --- Function Prototypes ---
 void setMotorEnabled(bool enable);
 void homeMotor(AccelStepper& stepper, int endstopPin, char axisChar);
 void printEndstopStatus();
 void processCommand(String command);
+void testENST();
+void stateMachineHoming(AccelStepper& stepper, HomingState& state, int enstpin1, int enstpin2,int hitState);
+void moveStepperinf(AccelStepper& stepper, HomingState& state);
 
+
+HomingState homingStateY = IDLE;
+HomingState homingStateX = IDLE;
+HomingState homingStateZ = IDLE;
+bool homingY = false;
+bool homingX = false;
+bool homingZ = false;
+
+/////////////////////////////////////////////////////////////////////////////////////
+//                                                                                 //
+/////////////////////////////////////////////////////////////////////////////////////
 void setup() {
   Serial.begin(115200); // Initialize serial communication at 115200 baud
   while (!Serial); // Wait for serial port to connect (for Leonardo/Micro)
@@ -147,8 +176,15 @@ void setup() {
   stepperZ.setMaxSpeed(DEFAULT_MAX_SPEED);
   stepperZ.setAcceleration(DEFAULT_ACCELERATION);
 
+  //stepperX.setPinsInverted(true, false, false);
+
   // Enable motors by default (or wait for 'E' command)
   setMotorEnabled(true);
+
+  Serial.println("Current position:");
+  Serial.print("X: "); Serial.print(stepperX.currentPosition());
+  Serial.print("Y: "); Serial.print(stepperY.currentPosition());
+
 }
 
 void loop() {
@@ -180,7 +216,110 @@ void loop() {
       serialCommand += inChar; // Append character to command
     }
   }
+
+
+  if (TEST_ENST)
+  {
+    testENST();
+  }
+  
+
+  if(homingY){
+    stateMachineHoming(stepperY,homingStateY,C_ENDSTOP_PIN,D_ENDSTOP_PIN,'Y',LOW);
+  }
+  if (homingX)
+  {
+    stateMachineHoming(stepperX,homingStateX,A_ENDSTOP_PIN,B_ENDSTOP_PIN,'X',HIGH);
+    //Serial.println(digitalRead(A_ENDSTOP_PIN));
+    //Serial.println(digitalRead(B_ENDSTOP_PIN));
+  }
+  
+  
 }
+
+void stateMachineHoming(AccelStepper& stepper, HomingState& state, int enstpin1,int enstpin2,char axis,int hitState){
+   switch (state) {
+    case HOMING_FAST_SEEK:
+      // If the endstop is hit, move to the next state
+      if (digitalRead(enstpin1) == hitState || digitalRead(enstpin2) == hitState) {
+        Serial.println("Phase 1: Fast seek hit endstop.");
+        // Stop the motor immediately and prepare for back-off
+        stepper.setCurrentPosition(0);
+        stepper.moveTo(HOMING_BACKOFF_STEPS);
+        
+        state = HOMING_BACK_OFF;
+      }
+      break;
+
+    case HOMING_BACK_OFF:
+      
+      // If the motor has finished backing off, move to the next state
+      if (stepper.distanceToGo() == 0) {
+        Serial.println("Phase 2: Back-off complete.");
+        // Set new, slow speed and move towards the endstop again
+        stepper.setMaxSpeed(HOMING_SPEED);
+        stepper.moveTo(-(HOMING_BACKOFF_STEPS+100)); // Move in the negative direction
+        state = HOMING_SLOW_LATCH;
+      }
+      break;
+
+    case HOMING_SLOW_LATCH:
+      // If the endstop is hit again, we are homed!
+      if (digitalRead(enstpin1) == hitState  || digitalRead(enstpin2) == hitState) {
+        Serial.println("Phase 3: Slow latch hit. Homing complete.");
+        stepper.stop(); // Stop the motor gently
+        stepper.setCurrentPosition(0); // This is our new, accurate ZERO
+        state = HOMED;
+      }
+      break;
+    
+    case HOMED:
+      Serial.println("axis is HOMED. Ready for commands.");
+      
+      //alternative: pass the bool object and change it
+      if (axis == 'Y'){
+         homingY = false;
+      }else if (axis == 'X'){
+         homingX = false;
+      }else{
+        homingZ = false;
+      }
+      stepper.stop();
+      stepper.setCurrentPosition(0);
+      break;
+    case IDLE:
+      // Do nothing, wait for commands
+      break;
+  }
+}
+
+void moveStepperinf(AccelStepper& stepper, HomingState& state){
+  
+   if (state == IDLE || state == HOMED) {
+      Serial.println("Starting Y-axis homing sequence...");
+  // Set the motor to move towards the endstop (negative direction)
+  // We set a very large negative number as the target. The endstop will stop it.
+      stepper.setMaxSpeed(HOMING_SPEED_SEEK);
+      stepper.moveTo(-MAX_HOMING_TRAVEL); 
+  
+      state = HOMING_FAST_SEEK;
+   }else{
+      Serial.println("homing is in progress");
+   }
+};
+
+
+
+
+void write_pos(){
+  Serial.println("X Y Z");
+  Serial.print(stepperX.currentPosition()); Serial.print(" ");
+  Serial.print(stepperY.currentPosition()); Serial.print(" ");
+  Serial.print(stepperZ.currentPosition());
+};
+
+
+
 
 /**
  * @brief Enables or disables all stepper motors.
@@ -275,15 +414,81 @@ void homeMotor(AccelStepper& stepper, int endstopPin, char axisChar) {
  */
 
 void testENST(){
+  
+
+  if (A_ENST_STATE != A_ENST_STATE_MEM){
+    if (A_ENST_STATE == HIGH){
+      Serial.println("A is triggered");
+    }else{
+      Serial.println("A is released");
+    }
+    A_ENST_STATE_MEM = A_ENST_STATE;
+
+    delay(50);
+  }
+
+
+    if (B_ENST_STATE != B_ENST_STATE_MEM){
+    if (B_ENST_STATE == HIGH){
+      Serial.println("B is triggered ");
+    }else{
+      Serial.println("B is released ");
+    }
+    B_ENST_STATE_MEM = B_ENST_STATE;
+
+    delay(50);
+  }
+
+
+    if (C_ENST_STATE != C_ENST_STATE_MEM){
+    if (C_ENST_STATE == LOW){
+      Serial.println("C is triggered");
+    }else{
+      Serial.println("C is released");
+    }
+    C_ENST_STATE_MEM = C_ENST_STATE;
+
+    delay(50);
+  }
+
+   if (D_ENST_STATE != D_ENST_STATE_MEM){
+    if (D_ENST_STATE == LOW){
+      Serial.println("D is triggered");
+    }else{
+      Serial.println("D is released");
+    }
+    D_ENST_STATE_MEM = D_ENST_STATE;
+
+    delay(50);
+  }
+
+
+   if (E_ENST_STATE != E_ENST_STATE_MEM){
+    if (E_ENST_STATE == LOW){
+      Serial.println("E is triggered");
+    }else{
+      Serial.println("E is released");
+    }
+    E_ENST_STATE_MEM = E_ENST_STATE;
+
+    delay(50);
+  }
+
+
+   if (F_ENST_STATE != F_ENST_STATE_MEM){
+    if (F_ENST_STATE == LOW){
+      Serial.println("F is triggered");
+    }else{
+      Serial.println("F is released");
+    }
+    F_ENST_STATE_MEM = F_ENST_STATE;
+
+    delay(50);
+  }
 
 }
-void testSTOP(){
-
-}
 
 
-
-char CURRENT_TEST = ' ';
 
 void processCommand(String command) {
   command.trim(); // Remove leading/trailing whitespace
@@ -307,6 +512,7 @@ void processCommand(String command) {
       Serial.print("Moving X by "); Serial.print(steps); Serial.println(" steps.");
     } else if (axis == 'Y') {
       stepperY.moveTo(stepperY.currentPosition() + steps);
+      Serial.println(stepperY.currentPosition() + steps);
       Serial.print("Moving Y by "); Serial.print(steps); Serial.println(" steps.");
     } else if (axis == 'Z') {
       stepperZ.moveTo(stepperZ.currentPosition() + steps);
@@ -326,7 +532,7 @@ void processCommand(String command) {
       Serial.println("Invalid axis for H command. Use X, Y, or Z.");
     }
   } else if (command == "S") { // Status command
-    printEndstopStatus();
+    //printEndstopStatus();
   } else if (command == "E") { // Enable motors
     setMotorEnabled(true);
   } else if (command == "D") { // Disable motors
@@ -375,14 +581,34 @@ void processCommand(String command) {
     switch (test_code)
     {
       case 'E':
+      Serial.println("test ENST");
       TEST_ENST = true;
-       testENST();
         break;
       case 'S':
+       TEST_ENST = false;
+       Serial.println("tests stopped");
         break;
-
     }
-  }else{
+  }else if(command.startsWith("L"))
+  {
+    if (!motorsEnabled) {
+      Serial.print("Cannot home, motors are disabled ");
+      homingY=false;
+      homingX=false;
+      return;
+    }else{
+      Serial.println("Homing sequence started...");
+      moveStepperinf(stepperY,homingStateY);
+      moveStepperinf(stepperX,homingStateX); //start homing y
+      homingY=true;
+      homingX=true;
+    }
+  }
+  else if (command.startsWith("P"))
+  {
+    write_pos();
+  }
+  else{
     Serial.println("Unknown command. Please use M, H, S, E, D, SS, SA, T");
   }
 }
