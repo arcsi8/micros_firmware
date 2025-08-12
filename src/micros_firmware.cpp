@@ -78,15 +78,20 @@ const float HOMING_SPEED_SEEK = 400;
 const int HOMING_BACKOFF_STEPS = 500;        // Steps to move off endstop after homing
 const int MAX_HOMING_TRAVEL = 20000;        // Max steps to search for endstop during homing
 
+
+const int Z_MAX_TRAVEL_DISTANCE = 4400; //manually measured
+
 // --- Global Variables ---
 String serialCommand = ""; // String to hold incoming serial data
 bool motorsEnabled = false; // Track motor enable state
 //Testing variables
 bool TEST_ENST = false; //Is ENST test in progress?
 
-float position_x = 0.0;
-float position_y = 0.0;
-float position_z = 0.0;
+bool initial_homing = true; //used for debug initial homing sequence
+
+//float position_x = 0.0;
+//float position_y = 0.0;
+//float position_z = 0.0;
 
 
 enum HomingState {
@@ -176,7 +181,13 @@ void setup() {
   stepperZ.setMaxSpeed(DEFAULT_MAX_SPEED);
   stepperZ.setAcceleration(DEFAULT_ACCELERATION);
 
-  //stepperX.setPinsInverted(true, false, false);
+
+ 
+
+  
+
+  
+  stepperZ.setPinsInverted(true, false, false);
 
   // Enable motors by default (or wait for 'E' command)
   setMotorEnabled(true);
@@ -185,9 +196,18 @@ void setup() {
   Serial.print("X: "); Serial.print(stepperX.currentPosition());
   Serial.print("Y: "); Serial.print(stepperY.currentPosition());
 
+  //Serial.println("initial homing sequence started...");
+  //moveStepperinf(stepperY,homingStateY);
+  //moveStepperinf(stepperX,homingStateX); //start homing y
+  //homingY=true;
+  //homingX=true;
 }
 
 void loop() {
+
+
+
+
   // Run the stepper motors (must be called continuously)
   stepperX.run();
   stepperY.run();
@@ -224,14 +244,18 @@ void loop() {
   }
   
 
-  if(homingY){
-    stateMachineHoming(stepperY,homingStateY,C_ENDSTOP_PIN,D_ENDSTOP_PIN,'Y',LOW);
-  }
-  if (homingX)
-  {
-    stateMachineHoming(stepperX,homingStateX,A_ENDSTOP_PIN,B_ENDSTOP_PIN,'X',HIGH);
+  //if(homingY){
+ //   stateMachineHoming(stepperY,homingStateY,C_ENDSTOP_PIN,D_ENDSTOP_PIN,'Y',LOW);
+  //}
+  //if (homingX)
+  //{
+   // stateMachineHoming(stepperX,homingStateX,A_ENDSTOP_PIN,B_ENDSTOP_PIN,'X',HIGH);
     //Serial.println(digitalRead(A_ENDSTOP_PIN));
     //Serial.println(digitalRead(B_ENDSTOP_PIN));
+ // }
+  if (homingZ)
+  {
+    stateMachineHoming(stepperZ,homingStateZ,E_ENDSTOP_PIN,F_ENDSTOP_PIN,'Z',LOW);
   }
   
   
@@ -245,8 +269,9 @@ void stateMachineHoming(AccelStepper& stepper, HomingState& state, int enstpin1,
         Serial.println("Phase 1: Fast seek hit endstop.");
         // Stop the motor immediately and prepare for back-off
         stepper.setCurrentPosition(0);
+       
         stepper.moveTo(HOMING_BACKOFF_STEPS);
-        
+    
         state = HOMING_BACK_OFF;
       }
       break;
@@ -258,7 +283,12 @@ void stateMachineHoming(AccelStepper& stepper, HomingState& state, int enstpin1,
         Serial.println("Phase 2: Back-off complete.");
         // Set new, slow speed and move towards the endstop again
         stepper.setMaxSpeed(HOMING_SPEED);
+        
+        
         stepper.moveTo(-(HOMING_BACKOFF_STEPS+100)); // Move in the negative direction
+      
+    
+         
         state = HOMING_SLOW_LATCH;
       }
       break;
@@ -300,7 +330,11 @@ void moveStepperinf(AccelStepper& stepper, HomingState& state){
   // Set the motor to move towards the endstop (negative direction)
   // We set a very large negative number as the target. The endstop will stop it.
       stepper.setMaxSpeed(HOMING_SPEED_SEEK);
+      
+      
       stepper.moveTo(-MAX_HOMING_TRAVEL); 
+      
+      
   
       state = HOMING_FAST_SEEK;
    }else{
@@ -576,7 +610,6 @@ void processCommand(String command) {
       Serial.println("Invalid axis for SA command. Use X, Y, or Z.");
     }
   } else if(command.startsWith("T ")){
-    
     char test_code = command.charAt(2);
     switch (test_code)
     {
@@ -595,13 +628,16 @@ void processCommand(String command) {
       Serial.print("Cannot home, motors are disabled ");
       homingY=false;
       homingX=false;
+      homingZ=false;
       return;
     }else{
       Serial.println("Homing sequence started...");
-      moveStepperinf(stepperY,homingStateY);
-      moveStepperinf(stepperX,homingStateX); //start homing y
-      homingY=true;
-      homingX=true;
+     // moveStepperinf(stepperY,homingStateY);
+      //moveStepperinf(stepperX,homingStateX);
+      moveStepperinf(stepperZ,homingStateZ); //start homing y
+     // homingY=true;
+     // homingX=true;
+      homingZ=true;
     }
   }
   else if (command.startsWith("P"))
